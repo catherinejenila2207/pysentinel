@@ -1,8 +1,12 @@
-# PySentinel — Week 1: System Health Snapshot
+# PySentinel — System Health Monitor
 
-A standard-library Python CLI tool that reports disk usage, folder size, the top 5 largest files, and file counts by extension, while appending a one-line summary to `health_log.txt`.
+Standard-library Python monitoring tool built for the SkillMe remote Python internship.
 
-## Run
+- **Week 1 (`monitor.py`):** Folder size, disk usage, top 5 largest files, extension counts, and `health_log.txt`.
+- **Week 2 (`config.py`, `checks.py`, `main.py`):** OOP checks (`DiskSpaceCheck`, `FolderSizeCheck`, `LargeFileCheck`, `FileAgeCheck`), `config.json` thresholds, ANSI output, `history.json` (last 50 runs), and `--summary`.
+
+## Usage
 
 ```bash
-python monitor.py
+python main.py
+python main.py --summary
