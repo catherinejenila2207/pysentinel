@@ -6,6 +6,8 @@ import shutil
 import time
 from typing import Any
 
+import requests
+
 
 class Check(ABC):
     """Base class for all PySentinel health checks."""
@@ -14,7 +16,7 @@ class Check(ABC):
         self.name = name
 
     @abstractmethod
-    def run(self) -> dict[str, str]:
+    def run(self) -> dict[str, Any]:
         """Return {'name': ..., 'status': 'OK' | 'WARN' | 'FAIL', 'detail': ...}."""
 
 
@@ -33,7 +35,7 @@ class DiskSpaceCheck(Check):
         self.min_free_percent = float(min_free_percent)
         self.warn_free_percent = float(warn_free_percent)
 
-    def run(self) -> dict[str, str]:
+    def run(self) -> dict[str, Any]:
         try:
             usage = shutil.disk_usage(self.path)
         except OSError as exc:
@@ -68,7 +70,7 @@ class FolderSizeCheck(Check):
         self.max_folder_mb = float(max_folder_mb)
         self.warn_folder_mb = float(warn_folder_mb)
 
-    def run(self) -> dict[str, str]:
+    def run(self) -> dict[str, Any]:
         if not os.path.isdir(self.path):
             return {"name": self.name, "status": "FAIL", "detail": "Folder not found"}
 
@@ -108,7 +110,7 @@ class LargeFileCheck(Check):
         self.max_file_mb = float(max_file_mb)
         self.warn_file_mb = float(warn_file_mb)
 
-    def run(self) -> dict[str, str]:
+    def run(self) -> dict[str, Any]:
         if not os.path.isdir(self.path):
             return {"name": self.name, "status": "FAIL", "detail": "Folder not found"}
 
@@ -143,7 +145,7 @@ class LargeFileCheck(Check):
 
 
 class FileAgeCheck(Check):
-    """Stretch goal: warns if a backup folder has no files newer than max_age_days."""
+    """Warns if a backup folder has no files newer than max_age_days."""
 
     def __init__(self, path: str, max_age_days: int = 7) -> None:
         target = os.path.abspath(os.path.expanduser(path))
@@ -151,7 +153,7 @@ class FileAgeCheck(Check):
         self.path = target
         self.max_age_days = int(max_age_days)
 
-    def run(self) -> dict[str, str]:
+    def run(self) -> dict[str, Any]:
         if not os.path.isdir(self.path):
             return {"name": self.name, "status": "FAIL", "detail": "Backup folder not found"}
 
@@ -193,8 +195,128 @@ class FileAgeCheck(Check):
         }
 
 
+class WebsiteCheck(Check):
+    """Checks HTTP GET availability, response time, and optional body text."""
+
+    def __init__(
+        self,
+        url: str,
+        timeout_sec: float = 5.0,
+        warn_response_ms: float = 1500.0,
+        expected_text: str = "",
+    ) -> None:
+        super().__init__(f"WebsiteCheck ({url})")
+        self.url = url.strip()
+        self.timeout_sec = float(timeout_sec)
+        self.warn_response_ms = float(warn_response_ms)
+        self.expected_text = expected_text.strip()
+
+    def run(self) -> dict[str, Any]:
+        start = time.perf_counter()
+        try:
+            response = requests.get(
+                self.url,
+                timeout=self.timeout_sec,
+                headers={"User-Agent": "PySentinel/3.0 (+https://github.com)"},
+            )
+        except requests.exceptions.Timeout:
+            elapsed_ms = (time.perf_counter() - start) * 1000.0
+            return {
+                "name": self.name,
+                "status": "FAIL",
+                "detail": f"Timeout after {self.timeout_sec:.1f}s",
+                "uptime": {
+                    "url": self.url,
+                    "status_code": "",
+                    "response_ms": elapsed_ms,
+                    "status": "FAIL",
+                },
+            }
+        except requests.exceptions.ConnectionError:
+            elapsed_ms = (time.perf_counter() - start) * 1000.0
+            return {
+                "name": self.name,
+                "status": "FAIL",
+                "detail": "Connection error (DNS/network unreachable)",
+                "uptime": {
+                    "url": self.url,
+                    "status_code": "",
+                    "response_ms": elapsed_ms,
+                    "status": "FAIL",
+                },
+            }
+        except requests.exceptions.RequestException as exc:
+            elapsed_ms = (time.perf_counter() - start) * 1000.0
+            reason = exc.__class__.__name__
+            return {
+                "name": self.name,
+                "status": "FAIL",
+                "detail": f"Request error ({reason})",
+                "uptime": {
+                    "url": self.url,
+                    "status_code": "",
+                    "response_ms": elapsed_ms,
+                    "status": "FAIL",
+                },
+            }
+
+        elapsed_ms = response.elapsed.total_seconds() * 1000.0
+        code = response.status_code
+
+        if not (200 <= code < 300):
+            return {
+                "name": self.name,
+                "status": "FAIL",
+                "detail": f"HTTP {code} in {elapsed_ms:.0f} ms",
+                "uptime": {
+                    "url": self.url,
+                    "status_code": code,
+                    "response_ms": elapsed_ms,
+                    "status": "FAIL",
+                },
+            }
+
+        if self.expected_text and self.expected_text.lower() not in response.text.lower():
+            return {
+                "name": self.name,
+                "status": "WARN",
+                "detail": f"HTTP {code} in {elapsed_ms:.0f} ms — missing '{self.expected_text}'",
+                "uptime": {
+                    "url": self.url,
+                    "status_code": code,
+                    "response_ms": elapsed_ms,
+                    "status": "WARN",
+                },
+            }
+
+        if elapsed_ms > self.warn_response_ms:
+            return {
+                "name": self.name,
+                "status": "WARN",
+                "detail": f"HTTP {code} in {elapsed_ms:.0f} ms (slow > {self.warn_response_ms:.0f} ms)",
+                "uptime": {
+                    "url": self.url,
+                    "status_code": code,
+                    "response_ms": elapsed_ms,
+                    "status": "WARN",
+                },
+            }
+
+        return {
+            "name": self.name,
+            "status": "OK",
+            "detail": f"HTTP {code} in {elapsed_ms:.0f} ms",
+            "uptime": {
+                "url": self.url,
+                "status_code": code,
+                "response_ms": elapsed_ms,
+                "status": "OK",
+            },
+        }
+
+
 def build_checks(cfg: dict[str, Any]) -> list[Check]:
-    """Instantiate checks from configuration."""
+    """Instantiate system and website checks from configuration."""
     folders = cfg.get("watched_folders") or ["."]
     checks: list[Check] = []
 
@@ -219,5 +341,25 @@ def build_checks(cfg: dict[str, Any]) -> list[Check]:
     backup_folder = cfg.get("backup_folder")
     if backup_folder:
         checks.append(FileAgeCheck(backup_folder, int(cfg.get("max_age_days", 7))))
+
+    timeout_sec = float(cfg.get("request_timeout_sec", 5.0))
+    warn_ms = float(cfg.get("warn_response_ms", 1500.0))
+    for site in cfg.get("sites") or []:
+        if isinstance(site, str):
+            url, expected = site, ""
+        elif isinstance(site, dict):
+            url = str(site.get("url", "")).strip()
+            expected = str(site.get("expected_text", "")).strip()
+        else:
+            continue
+        if url:
+            checks.append(
+                WebsiteCheck(
+                    url=url,
+                    timeout_sec=timeout_sec,
+                    warn_response_ms=warn_ms,
+                    expected_text=expected,
+                )
+            )
 
     return checks

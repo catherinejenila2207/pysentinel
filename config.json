@@ -9,5 +9,15 @@
     "."
   ],
   "backup_folder": ".",
-  "max_age_days": 7
+  "max_age_days": 7,
+  "request_timeout_sec": 5.0,
+  "warn_response_ms": 1500.0,
+  "sites": [
+    { "url": "https://example.com", "expected_text": "Example Domain" },
+    { "url": "https://httpbin.org/status/200", "expected_text": "" },
+    { "url": "https://www.python.org", "expected_text": "Python" },
+    { "url": "https://github.com", "expected_text": "GitHub" },
+    { "url": "https://httpbin.org/status/404", "expected_text": "" },
+    { "url": "https://invalid-pysentinel-site-check.example", "expected_text": "" }
+  ]
 }

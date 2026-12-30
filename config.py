@@ -14,6 +14,9 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "watched_folders": ["."],
     "backup_folder": ".",
     "max_age_days": 7,
+    "request_timeout_sec": 5.0,
+    "warn_response_ms": 1500.0,
+    "sites": [],
 }
 
 

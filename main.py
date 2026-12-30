@@ -10,6 +10,7 @@ from typing import Any
 
 from checks import Check, build_checks
 from config import load_config
+from uptime_log import append_uptime_records, print_uptime_report
 
 MAX_HISTORY_RUNS = 50
 
@@ -64,7 +65,7 @@ def print_summary(path: str) -> None:
         print(f"  {check_name}: {count} FAIL(s)")
 
 
-def format_line(result: dict[str, str]) -> str:
+def format_line(result: dict[str, Any]) -> str:
     status = result["status"]
     color = ANSI_COLORS.get(status, "")
     return f"{color}[{status:<4}]{RESET} {result['name']} - {result['detail']}"
@@ -74,11 +75,16 @@ def main() -> None:
     if os.name == "nt":
         os.system("")
 
-    parser = argparse.ArgumentParser(description="PySentinel Week 2 health monitor.")
+    parser = argparse.ArgumentParser(description="PySentinel system & website monitor.")
     parser.add_argument(
         "--summary",
         action="store_true",
         help="Show failure counts from history.json",
+    )
+    parser.add_argument(
+        "--report",
+        action="store_true",
+        help="Show per-site uptime % and average response time from uptime.csv",
     )
     parser.add_argument(
         "--config",
@@ -92,15 +98,30 @@ def main() -> None:
         print_summary(hist_path)
         return
 
+    if args.report:
+        print_uptime_report()
+        return
+
     cfg = load_config(args.config)
     checks: list[Check] = build_checks(cfg)
     timestamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
 
-    results: list[dict[str, str]] = []
+    results: list[dict[str, Any]] = []
+    uptime_records: list[dict[str, Any]] = []
+
     for chk in checks:
         res = chk.run()
-        results.append(res)
         print(format_line(res))
+
+        uptime_info = res.get("uptime")
+        if isinstance(uptime_info, dict):
+            record = dict(uptime_info)
+            record["timestamp"] = timestamp
+            uptime_records.append(record)
+
+        results.append({k: v for k, v in res.items() if k != "uptime"})
+
+    append_uptime_records(uptime_records)
 
     history = load_history(hist_path)
     history.append({"timestamp": timestamp, "results": results})
