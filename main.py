@@ -6,10 +6,14 @@ from datetime import datetime
 import json
 import os
 import sys
+import time
 from typing import Any
+import webbrowser
 
+from alerts import AlertTracker
 from checks import Check, build_checks
 from config import load_config
+from status_page import write_status_html
 from uptime_log import append_uptime_records, print_uptime_report
 
 MAX_HISTORY_RUNS = 50
@@ -71,38 +75,12 @@ def format_line(result: dict[str, Any]) -> str:
     return f"{color}[{status:<4}]{RESET} {result['name']} - {result['detail']}"
 
 
-def main() -> None:
-    if os.name == "nt":
-        os.system("")
-
-    parser = argparse.ArgumentParser(description="PySentinel system & website monitor.")
-    parser.add_argument(
-        "--summary",
-        action="store_true",
-        help="Show failure counts from history.json",
-    )
-    parser.add_argument(
-        "--report",
-        action="store_true",
-        help="Show per-site uptime % and average response time from uptime.csv",
-    )
-    parser.add_argument(
-        "--config",
-        default=None,
-        help="Path to a custom JSON config file",
-    )
-    args = parser.parse_args()
-
-    hist_path = history_file_path()
-    if args.summary:
-        print_summary(hist_path)
-        return
-
-    if args.report:
-        print_uptime_report()
-        return
-
-    cfg = load_config(args.config)
+def run_once(
+    cfg: dict[str, Any],
+    hist_path: str,
+    tracker: AlertTracker,
+    refresh_seconds: int = 60,
+) -> list[dict[str, Any]]:
     checks: list[Check] = build_checks(cfg)
     timestamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
 
@@ -126,6 +104,100 @@ def main() -> None:
     history = load_history(hist_path)
     history.append({"timestamp": timestamp, "results": results})
     save_history(hist_path, history)
+
+    events = tracker.process_results(results, timestamp)
+    for event in events:
+        colour = ANSI_COLORS["OK"] if "RECOVERED:" in event else ANSI_COLORS["FAIL"]
+        print(f"{colour}{event}{RESET}")
+
+    write_status_html(results, timestamp=timestamp, refresh_seconds=refresh_seconds)
+    return results
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(description="PySentinel system & website monitor.")
+    parser.add_argument(
+        "--summary",
+        action="store_true",
+        help="Show failure counts from history.json",
+    )
+    parser.add_argument(
+        "--report",
+        action="store_true",
+        help="Show per-site uptime % and average response time from uptime.csv",
+    )
+    parser.add_argument(
+        "--config",
+        default=None,
+        help="Path to a custom JSON config file",
+    )
+    parser.add_argument(
+        "--open-status",
+        action="store_true",
+        help="Open status.html in the default browser after running",
+    )
+
+    subparsers = parser.add_subparsers(dest="command")
+    watch_parser = subparsers.add_parser("watch", help="Run checks on a recurring schedule")
+    watch_parser.add_argument(
+        "--every",
+        type=int,
+        default=60,
+        help="Interval in seconds between rounds (default: 60)",
+    )
+    return parser
+
+
+def main() -> None:
+    if os.name == "nt":
+        os.system("")
+
+    parser = build_parser()
+    args = parser.parse_args()
+
+    hist_path = history_file_path()
+    if args.summary:
+        print_summary(hist_path)
+        return
+
+    if args.report:
+        print_uptime_report()
+        return
+
+    cfg = load_config(args.config)
+    tracker = AlertTracker(fail_threshold=2)
+
+    if args.command == "watch":
+        interval = max(1, int(args.every))
+        opened = False
+        print(f"Starting PySentinel watch mode (every {interval}s). Press Ctrl+C to stop.")
+        try:
+            round_num = 1
+            while True:
+                print(f"\n--- Round {round_num} ---")
+                results = run_once(cfg, hist_path, tracker, refresh_seconds=interval)
+                if args.open_status and not opened:
+                    status_file = write_status_html(
+                        results,
+                        timestamp=datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+                        refresh_seconds=interval,
+                    )
+                    webbrowser.open(f"file://{os.path.abspath(status_file)}")
+                    opened = True
+                round_num += 1
+                time.sleep(interval)
+        except KeyboardInterrupt:
+            print("\nStopping PySentinel watch mode. Goodbye!")
+            return
+
+    results = run_once(cfg, hist_path, tracker, refresh_seconds=60)
+    if args.open_status:
+        status_file = write_status_html(
+            results,
+            timestamp=datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+            refresh_seconds=60,
+        )
+        webbrowser.open(f"file://{os.path.abspath(status_file)}")
 
     if any(r["status"] == "FAIL" for r in results):
         sys.exit(1)
